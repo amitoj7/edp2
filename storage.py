@@ -19,6 +19,7 @@ class StorageResult:
     """Result returned after attempting to store one detection."""
 
     stored: bool
+    accepted: bool
     duplicate: bool
     image_path: Optional[Path]
     error: Optional[str]
@@ -36,12 +37,14 @@ class DetectionStorage:
         self.config = config
         self.last_seen: Dict[str, float] = {}
         self.last_write_ok = True
-        ensure_dir(self.config.storage.database_path.parent)
-        ensure_dir(self.config.storage.csv_path.parent)
-        ensure_dir(self.config.storage.detections_dir)
-        self.connection = sqlite3.connect(str(self.config.storage.database_path))
-        self._create_schema()
-        self._create_csv()
+        self.connection = None
+        if self.config.storage.enabled:
+            ensure_dir(self.config.storage.database_path.parent)
+            ensure_dir(self.config.storage.csv_path.parent)
+            ensure_dir(self.config.storage.detections_dir)
+            self.connection = sqlite3.connect(str(self.config.storage.database_path))
+            self._create_schema()
+            self._create_csv()
 
     def _create_schema(self) -> None:
         """Create the detections table when it does not exist."""
@@ -127,22 +130,25 @@ class DetectionStorage:
             StorageResult: Storage outcome.
         """
         if self.is_duplicate(plate_text, now_seconds):
-            return StorageResult(False, True, None, None)
+            return StorageResult(False, False, True, None, None)
         self.mark_seen(plate_text, now_seconds)
+        if not self.config.storage.enabled:
+            self.last_write_ok = True
+            return StorageResult(False, True, False, None, None)
         timestamp = datetime.now().isoformat()
         image_path, image_error = self._save_crop(crop_bgr, plate_text, timestamp)
         if image_path is None:
             self.last_write_ok = False
-            return StorageResult(False, False, None, image_error)
+            return StorageResult(False, False, False, None, image_error)
         try:
             row_id = self._write_sqlite(plate_text, confidence, timestamp, image_path, model_used, fps)
             self._write_csv(row_id, plate_text, confidence, timestamp, image_path, model_used, fps)
             self.last_write_ok = True
-            return StorageResult(True, False, image_path, None)
+            return StorageResult(True, True, False, image_path, None)
         except (sqlite3.Error, OSError) as exc:
             self.last_write_ok = False
             logging.getLogger(__name__).error("Detection storage failed: %s", exc)
-            return StorageResult(False, False, image_path, str(exc))
+            return StorageResult(False, False, False, image_path, str(exc))
 
     def _save_crop(
         self,
@@ -162,6 +168,8 @@ class DetectionStorage:
         """
         if crop_bgr is None or crop_bgr.size == 0:
             return None, "empty crop"
+        if not self.config.storage.save_images:
+            return self.config.storage.detections_dir / "not_saved.jpg", None
         day = timestamp[:10]
         directory = self.config.storage.detections_dir / day
         try:
@@ -199,6 +207,8 @@ class DetectionStorage:
         Returns:
             int: SQLite row id.
         """
+        if self.connection is None:
+            raise sqlite3.Error("Storage connection is not available")
         cursor = self.connection.cursor()
         cursor.execute(
             """
@@ -237,6 +247,8 @@ class DetectionStorage:
 
     def close(self) -> None:
         """Close the SQLite connection safely."""
+        if self.connection is None:
+            return
         try:
             self.connection.close()
         except sqlite3.Error as exc:

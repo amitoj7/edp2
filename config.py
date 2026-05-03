@@ -9,7 +9,7 @@ from typing import Dict, List, Tuple
 class ModelConfig:
     """Stores all detector model paths and runtime thresholds."""
 
-    default_model: str = "yolov5s"
+    default_model: str = "yolov8n"
     available_models: List[str] = field(default_factory=lambda: ["yolov5s", "yolov8n"])
     weights_dir: Path = Path("weights")
     yolov5_repo_dir: Path = Path("yolov5")
@@ -18,9 +18,10 @@ class ModelConfig:
     confidence_threshold: float = 0.50
     iou_threshold: float = 0.45
     batch_size: int = 1
-    input_width: int = 640
-    input_height: int = 640
+    input_width: int = 512
+    input_height: int = 512
     use_fp16: bool = False
+    enable_heuristic_fallback: bool = True
 
 
 @dataclass
@@ -31,6 +32,7 @@ class CameraConfig:
     width: int = 1280
     height: int = 720
     fps: int = 30
+    frame_skip: int = 0
 
 
 @dataclass
@@ -42,18 +44,51 @@ class OCRConfig:
     min_text_length: int = 4
     allowlist: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     upscale_factor: int = 2
+    min_detection_confidence_for_ocr: float = 0.55
+    max_candidates_per_frame: int = 2
+    min_crop_width: int = 60
+    min_crop_height: int = 20
+    cache_size: int = 64
+    accept_confidence: float = 0.75
+    secondary_min_confidence: float = 0.55
+    enable_multi_pass: bool = True
+
+
+@dataclass
+class TrackingConfig:
+    """Stores temporal tracking and OCR voting settings."""
+
+    enable_tracking: bool = True
+    iou_match_threshold: float = 0.30
+    max_missing_frames: int = 12
+    ocr_refresh_frames: int = 6
+    min_stable_votes: int = 2
+
+
+@dataclass
+class DemoConfig:
+    """Stores local demo asset locations and laptop-friendly defaults."""
+
+    assets_dir: Path = Path("demo_assets")
+    sample_images_dir: Path = Path("demo_assets") / "images"
+    demo_video_path: Path = Path("demo_assets") / "dataset_demo.mp4"
+    target_video_width: int = 1280
+    target_video_height: int = 720
+    output_fps: int = 6
 
 
 @dataclass
 class StorageConfig:
     """Stores database, CSV, image, and duplicate suppression settings."""
 
+    enabled: bool = False
     database_path: Path = Path("logs") / "detections.db"
     csv_path: Path = Path("logs") / "detections.csv"
     detections_dir: Path = Path("detections")
     duplicate_window_seconds: float = 5.0
     image_extension: str = ".jpg"
     jpeg_quality: int = 90
+    save_images: bool = False
 
 
 @dataclass
@@ -91,6 +126,8 @@ class AppConfig:
     model: ModelConfig = field(default_factory=ModelConfig)
     camera: CameraConfig = field(default_factory=CameraConfig)
     ocr: OCRConfig = field(default_factory=OCRConfig)
+    tracking: TrackingConfig = field(default_factory=TrackingConfig)
+    demo: DemoConfig = field(default_factory=DemoConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
     visual: VisualConfig = field(default_factory=VisualConfig)
     training: TrainingConfig = field(default_factory=TrainingConfig)
@@ -108,6 +145,9 @@ class AppConfig:
         self.storage.database_path = self.project_root / self.storage.database_path
         self.storage.csv_path = self.project_root / self.storage.csv_path
         self.storage.detections_dir = self.project_root / self.storage.detections_dir
+        self.demo.assets_dir = self.project_root / self.demo.assets_dir
+        self.demo.sample_images_dir = self.project_root / self.demo.sample_images_dir
+        self.demo.demo_video_path = self.project_root / self.demo.demo_video_path
         self.training.dataset_yaml = self.project_root / self.training.dataset_yaml
         self.training.project_dir = self.project_root / self.training.project_dir
         return self

@@ -1,6 +1,6 @@
 # Jetson Nano ANPR + OCR
 
-Production-oriented Automatic Number Plate Recognition (ANPR) pipeline for NVIDIA Jetson Nano 4GB with YOLOv5s/YOLOv8n plate detection, EasyOCR text recognition, SQLite/CSV logging, duplicate suppression, live visualization, benchmarking, and database querying.
+Production-oriented Automatic Number Plate Recognition (ANPR) pipeline for NVIDIA Jetson Nano 4GB with YOLOv5s/YOLOv8n plate detection, EasyOCR text recognition, SQLite/CSV logging, duplicate suppression, live visualization, benchmarking, and database querying. The repository also includes a lighter laptop-friendly path built around `yolov8n`, video-file input, and optional frame skipping.
 
 ## Project Overview
 
@@ -121,6 +121,31 @@ Start with YOLOv8n:
 python3 main.py --model yolov8n --camera 0
 ```
 
+Run the lighter laptop-friendly mode:
+
+```bash
+python3 main.py --model yolov8n --light-mode --frame-skip 1
+```
+
+Run against a local demo video instead of a camera:
+
+```bash
+python3 main.py --model yolov8n --light-mode --source demo_assets/dataset_demo.mp4
+```
+
+Run a headless smoke test for the first 10 frames:
+
+```bash
+python3 main.py --model yolov8n --light-mode --source demo_assets/dataset_demo.mp4 --no-display --max-frames 10
+```
+
+Bootstrap a public weight file and build a short demo video from public dataset samples:
+
+```bash
+chmod +x fetch_demo_assets.sh
+./fetch_demo_assets.sh
+```
+
 Runtime controls:
 
 - Press `q` to exit cleanly.
@@ -153,6 +178,31 @@ Benchmark metrics:
 - Model size MB
 
 Results are printed to the terminal and written to CSV.
+
+## Verified Results
+
+The numbers below were verified locally on May 4, 2026 on the current laptop environment using the bundled `demo_assets/` clip and sample images. These are not full dataset benchmark numbers, and they should not be treated as final production accuracy.
+
+### Test Results
+
+- Unit tests: `23/23` passed with `python3 -m unittest discover -s tests -p 'test_*.py'`
+- Headless smoke test: `python3 main.py --model yolov8n --light-mode --source demo_assets/dataset_demo.mp4 --no-display --max-frames 10`
+- Smoke test result: completed cleanly in `8.89s`
+- Smoke test session summary: `10` detections, `0` stored OCR records, `0` unique recognized plates
+
+### Demo Accuracy Snapshot
+
+- Bundled sample image set size: `5` frames
+- Frames with at least one plate candidate: `5/5` or `100%`
+- Frames with a direct YOLO model hit: `1/5` or `20%`
+- Frames served by heuristic fallback detection: `4/5` or `80%`
+- Valid OCR plate-text records stored on this bundled sample/demo set: `0`
+
+### Interpretation
+
+The current laptop-friendly build is verified to run end to end, open the bundled demo video, produce plate candidates, and complete clean shutdown correctly. The current light-mode path now includes temporal tracking, OCR result reuse, OCR cooldown across repeated views of the same plate, bounded OCR work per frame, in-memory-only default operation, and overlap suppression for noisy candidate boxes. Detection on the bundled public sample frames is still carried mostly by the heuristic fallback rather than the downloaded public YOLO weight file, and OCR on this small sample set is still too weak to claim useful recognition accuracy.
+
+For real accuracy claims such as `mAP@0.5`, OCR precision, OCR recall, or full ANPR end-to-end recognition rate, run `benchmark.py` on a properly labeled `test/` split prepared with `preprocess_dataset.py`.
 
 ## Querying The Database
 
@@ -213,6 +263,7 @@ anpr_ocr/
 ## Known Limitations
 
 - EasyOCR can be slow on Jetson Nano, especially on difficult crops.
+- EasyOCR can also dominate CPU time on laptops without a discrete GPU, which is why `--light-mode` raises the OCR gating threshold and supports frame skipping.
 - YOLOv8 and current Ultralytics releases may require careful dependency pinning on JetPack 4.6.
 - The benchmark mAP implementation is a lightweight single-class AP@0.5 approximation, not a full COCO evaluator.
 - Night scenes, reflective plates, motion blur, and extreme viewing angles may need dataset-specific augmentation.

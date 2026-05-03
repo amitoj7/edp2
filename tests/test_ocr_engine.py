@@ -1,5 +1,6 @@
 """Unit tests for OCR preprocessing and text cleanup."""
 
+from collections import OrderedDict
 import sys
 import unittest
 from pathlib import Path
@@ -21,6 +22,7 @@ class OCREngineTestCase(unittest.TestCase):
         self.engine.config = get_config()
         self.engine.gpu_enabled = False
         self.engine.reader = None
+        self.engine.cache = OrderedDict()
 
     def test_clean_text_removes_non_plate_characters(self) -> None:
         """Verify OCR text cleanup keeps only uppercase alphanumeric characters."""
@@ -49,6 +51,47 @@ class OCREngineTestCase(unittest.TestCase):
             (None, "dl01zz9999", 0.7),
         ]
         self.assertEqual(self.engine._best_text(results), "MH12AB1234")
+
+    def test_should_skip_ocr_rejects_small_crops(self) -> None:
+        """Verify OCR is skipped for very small candidate crops."""
+        crop = np.zeros((10, 20, 3), dtype=np.uint8)
+        self.assertTrue(self.engine.should_skip_ocr(crop))
+
+    def test_recognize_uses_cache_for_repeat_crops(self) -> None:
+        """Verify repeated OCR on the same crop reuses the cached result."""
+        calls = {"count": 0}
+
+        class DummyReader:
+            """Simple OCR reader stub for caching tests."""
+
+            def readtext(self, image, detail=1, allowlist=None, paragraph=False):
+                """Return a deterministic OCR result and count invocations.
+
+                Args:
+                    image: Preprocessed OCR image.
+                    detail: EasyOCR detail flag.
+                    allowlist: Allowed characters.
+                    paragraph: Paragraph mode flag.
+
+                Returns:
+                    list: One OCR tuple.
+                """
+                calls["count"] += 1
+                return [(None, "MH12AB1234", 0.91)]
+
+        self.engine.reader = DummyReader()
+        crop = np.zeros((30, 80, 3), dtype=np.uint8)
+        first = self.engine.recognize(crop)
+        second = self.engine.recognize(crop)
+        self.assertEqual(first[0], "MH12AB1234")
+        self.assertEqual(second[0], "MH12AB1234")
+        self.assertEqual(calls["count"], 1)
+
+    def test_preprocess_variants_returns_multiple_images_when_enabled(self) -> None:
+        """Verify OCR can generate multiple preprocessing variants for harder crops."""
+        crop = np.zeros((30, 80, 3), dtype=np.uint8)
+        variants = self.engine.preprocess_variants(crop)
+        self.assertGreaterEqual(len(variants), 2)
 
 
 if __name__ == "__main__":

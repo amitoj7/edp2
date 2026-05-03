@@ -5,5 +5,8 @@ __pycache__/
 .coverage
 logs/anpr_ocr.log
 logs/benchmark.csv
+logs/*.db
 detections/*/
 weights/*.pt
+demo_assets/images/*.jpg
+demo_assets/*.mp4

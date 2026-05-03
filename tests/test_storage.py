@@ -28,6 +28,8 @@ class StorageTestCase(unittest.TestCase):
             DetectionStorage: Configured storage instance.
         """
         config = get_config()
+        config.storage.enabled = True
+        config.storage.save_images = False
         config.storage.database_path = tmp_path / "logs" / "detections.db"
         config.storage.csv_path = tmp_path / "logs" / "detections.csv"
         config.storage.detections_dir = tmp_path / "detections"
@@ -40,6 +42,7 @@ class StorageTestCase(unittest.TestCase):
             crop = np.full((20, 60, 3), 255, dtype=np.uint8)
             result = storage.save_detection("MH12AB1234", 0.9, crop, "yolov5s", 12.3, time.perf_counter())
             self.assertTrue(result.stored)
+            self.assertTrue(result.accepted)
             self.assertIsNotNone(result.image_path)
             self.assertTrue(storage.config.storage.csv_path.exists())
             count = storage.connection.execute("SELECT COUNT(*) FROM detections").fetchone()[0]
@@ -58,6 +61,24 @@ class StorageTestCase(unittest.TestCase):
             self.assertTrue(second.duplicate)
             count = storage.connection.execute("SELECT COUNT(*) FROM detections").fetchone()[0]
             self.assertEqual(count, 1)
+            storage.close()
+
+    def test_disabled_storage_accepts_without_writing(self) -> None:
+        """Verify disabled storage mode skips DB and disk writes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            config = get_config()
+            config.storage.enabled = False
+            config.storage.save_images = False
+            config.storage.database_path = Path(tmp) / "logs" / "detections.db"
+            config.storage.csv_path = Path(tmp) / "logs" / "detections.csv"
+            config.storage.detections_dir = Path(tmp) / "detections"
+            storage = DetectionStorage(config)
+            crop = np.full((20, 60, 3), 255, dtype=np.uint8)
+            result = storage.save_detection("MH12AB1234", 0.9, crop, "yolov8n", 11.0, time.perf_counter())
+            self.assertFalse(result.stored)
+            self.assertTrue(result.accepted)
+            self.assertFalse(config.storage.database_path.exists())
+            self.assertFalse(config.storage.csv_path.exists())
             storage.close()
 
     def test_schema_contains_required_columns(self) -> None:

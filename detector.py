@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
+import cv2
 import numpy as np
 import torch
 
@@ -142,8 +143,14 @@ class PlateDetector:
             raise RuntimeError("Detector model is not loaded")
         try:
             if self.model_name == "yolov5s":
-                return self._predict_yolov5(image_rgb)
-            return self._predict_yolov8(image_rgb)
+                detections = self._predict_yolov5(image_rgb)
+            else:
+                detections = self._predict_yolov8(image_rgb)
+            if detections:
+                return self._deduplicate_detections(detections, self.config.model.iou_threshold)
+            if self.config.model.enable_heuristic_fallback:
+                return self._heuristic_fallback(image_rgb)
+            return []
         except RuntimeError as exc:
             if "out of memory" in str(exc).lower() and self.device != "cpu":
                 logging.getLogger(__name__).warning("CUDA OOM during inference; retrying on CPU")
@@ -242,6 +249,103 @@ class PlateDetector:
             return image_rgb
         clipped = np.clip(image_rgb * 255.0, 0, 255)
         return clipped.astype(np.uint8)
+
+    def _heuristic_fallback(self, image_rgb: np.ndarray) -> List[Detection]:
+        """Detect plate-like rectangles using classical contour heuristics.
+
+        Args:
+            image_rgb: Detector input image in RGB format.
+
+        Returns:
+            List[Detection]: One or more heuristic plate candidates.
+        """
+        image_uint8 = self._to_uint8_rgb(image_rgb)
+        image_bgr = cv2.cvtColor(image_uint8, cv2.COLOR_RGB2BGR)
+        gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+        filtered = cv2.bilateralFilter(gray, 11, 17, 17)
+        edges = cv2.Canny(filtered, 30, 200)
+        contours, _ = cv2.findContours(edges.copy(), cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+        candidates: List[Tuple[float, Detection]] = []
+        image_area = float(image_bgr.shape[0] * image_bgr.shape[1])
+        for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:25]:
+            perimeter = cv2.arcLength(contour, True)
+            approximation = cv2.approxPolyDP(contour, 0.02 * perimeter, True)
+            x, y, width, height = cv2.boundingRect(contour)
+            if height <= 0 or width <= 0:
+                continue
+            aspect_ratio = float(width) / float(height)
+            area = width * height
+            if len(approximation) < 4:
+                continue
+            if aspect_ratio < 2.0 or aspect_ratio > 6.5:
+                continue
+            if area < 1200:
+                continue
+            rectangularity = min(1.0, float(area) / max(cv2.contourArea(contour), 1.0))
+            aspect_score = max(0.0, 1.0 - abs(aspect_ratio - 4.0) / 4.0)
+            normalized_area = float(area) / image_area
+            score = min(0.69, 0.42 + (normalized_area * 4.0) + (aspect_score * 0.18) + (rectangularity * 0.09))
+            candidates.append(
+                (
+                    score,
+                    Detection(
+                        box=(x, y, x + width, y + height),
+                        confidence=score,
+                        class_id=0,
+                        label="license_plate_heuristic",
+                    ),
+                )
+            )
+        if not candidates:
+            return []
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        detections = [item[1] for item in candidates]
+        return self._deduplicate_detections(detections, 0.25)[:2]
+
+    def _deduplicate_detections(self, detections: List[Detection], iou_threshold: float) -> List[Detection]:
+        """Suppress heavily overlapping detections with greedy NMS.
+
+        Args:
+            detections: Candidate detections.
+            iou_threshold: IoU threshold for suppression.
+
+        Returns:
+            List[Detection]: Deduplicated detections sorted by confidence.
+        """
+        kept: List[Detection] = []
+        for detection in sorted(detections, key=lambda item: item.confidence, reverse=True):
+            overlaps = [self._iou(detection.box, existing.box) for existing in kept]
+            if overlaps and max(overlaps) >= iou_threshold:
+                continue
+            kept.append(detection)
+        return kept
+
+    @staticmethod
+    def _iou(box_a: Tuple[int, int, int, int], box_b: Tuple[int, int, int, int]) -> float:
+        """Compute IoU for two xyxy boxes.
+
+        Args:
+            box_a: First box.
+            box_b: Second box.
+
+        Returns:
+            float: IoU score.
+        """
+        ax1, ay1, ax2, ay2 = box_a
+        bx1, by1, bx2, by2 = box_b
+        inter_x1 = max(ax1, bx1)
+        inter_y1 = max(ay1, by1)
+        inter_x2 = min(ax2, bx2)
+        inter_y2 = min(ay2, by2)
+        inter_w = max(0, inter_x2 - inter_x1)
+        inter_h = max(0, inter_y2 - inter_y1)
+        intersection = inter_w * inter_h
+        area_a = max(0, ax2 - ax1) * max(0, ay2 - ay1)
+        area_b = max(0, bx2 - bx1) * max(0, by2 - by1)
+        union = area_a + area_b - intersection
+        if union <= 0:
+            return 0.0
+        return float(intersection) / float(union)
 
     def model_size_mb(self) -> float:
         """Return the active model weight file size in megabytes.

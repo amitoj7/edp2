@@ -61,6 +61,20 @@ class DetectorTestCase(unittest.TestCase):
         self.assertEqual(detection.box, (1, 2, 3, 4))
         self.assertAlmostEqual(detection.confidence, 0.75)
 
+    def test_deduplicate_detections_removes_overlap(self) -> None:
+        """Verify NMS keeps the strongest overlapping detection."""
+        config = get_config()
+        with mock.patch.object(PlateDetector, "_load_yolov8", return_value=DummyModel()):
+            detector = PlateDetector(config, "yolov8n")
+        detections = [
+            Detection((10, 10, 100, 40), 0.9, 0, "license_plate"),
+            Detection((12, 12, 98, 38), 0.8, 0, "license_plate"),
+            Detection((150, 50, 220, 90), 0.7, 0, "license_plate"),
+        ]
+        kept = detector._deduplicate_detections(detections, 0.3)
+        self.assertEqual(len(kept), 2)
+        self.assertAlmostEqual(kept[0].confidence, 0.9)
+
 
 if __name__ == "__main__":
     unittest.main()

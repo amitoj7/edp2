@@ -41,6 +41,7 @@ class Visualiser:
         total_detections: int,
         unique_plates: int,
         storage_ok: bool,
+        storage_text: str,
     ) -> np.ndarray:
         """Draw all runtime overlays on a frame.
 
@@ -52,6 +53,7 @@ class Visualiser:
             total_detections: Session detection count.
             unique_plates: Session unique plate count.
             storage_ok: Whether the last storage write succeeded.
+            storage_text: Status text for the persistence layer.
 
         Returns:
             np.ndarray: Annotated frame.
@@ -62,7 +64,7 @@ class Visualiser:
         self._draw_top_left(output, "FPS: %.1f" % fps)
         self._draw_top_right(output, "Model: %s" % model_name)
         self._draw_bottom_left(output, "Detections: %d | Unique: %d" % (total_detections, unique_plates))
-        self._draw_bottom_right(output, "DB: OK" if storage_ok else "DB: ERR", storage_ok)
+        self._draw_bottom_right(output, storage_text, storage_ok)
         return output
 
     def _draw_detection(self, frame: np.ndarray, annotation: Annotation) -> None:
