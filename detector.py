@@ -261,12 +261,80 @@ class PlateDetector:
         """
         image_uint8 = self._to_uint8_rgb(image_rgb)
         image_bgr = cv2.cvtColor(image_uint8, cv2.COLOR_RGB2BGR)
+        detections = self._edge_contour_candidates(image_bgr) + self._morphological_candidates(image_bgr)
+        if not detections:
+            return []
+        return self._deduplicate_detections(detections, 0.25)[:2]
+
+    def _edge_contour_candidates(self, image_bgr: np.ndarray) -> List[Detection]:
+        """Generate plate candidates from bilateral filtering and edge contours.
+
+        Args:
+            image_bgr: Detector input image in BGR format.
+
+        Returns:
+            List[Detection]: Candidate heuristic detections.
+        """
         gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
         filtered = cv2.bilateralFilter(gray, 11, 17, 17)
         edges = cv2.Canny(filtered, 30, 200)
         contours, _ = cv2.findContours(edges.copy(), cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+        return self._score_contours(contours, image_bgr.shape[:2], "license_plate_heuristic")
+
+    def _morphological_candidates(self, image_bgr: np.ndarray) -> List[Detection]:
+        """Generate plate candidates from morphology, Sobel, and thresholding.
+
+        This follows the same family of operations described in the referenced
+        Indian-vehicle ANPR project: morphological transformation, Gaussian
+        smoothing, thresholding, and Sobel-based edge emphasis.
+
+        Args:
+            image_bgr: Detector input image in BGR format.
+
+        Returns:
+            List[Detection]: Candidate heuristic detections.
+        """
+        gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+        smoothed = cv2.GaussianBlur(gray, (5, 5), 0)
+        rect_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (17, 5))
+        blackhat = cv2.morphologyEx(smoothed, cv2.MORPH_BLACKHAT, rect_kernel)
+        sobel_x = cv2.Sobel(blackhat, cv2.CV_32F, 1, 0, ksize=3)
+        sobel_x = np.absolute(sobel_x)
+        min_value = float(sobel_x.min())
+        max_value = float(sobel_x.max())
+        if max_value - min_value > 1e-6:
+            sobel_x = (255.0 * (sobel_x - min_value) / (max_value - min_value)).astype(np.uint8)
+        else:
+            sobel_x = np.zeros_like(gray)
+        closed = cv2.morphologyEx(sobel_x, cv2.MORPH_CLOSE, rect_kernel)
+        _, thresholded = cv2.threshold(closed, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        thresholded = cv2.morphologyEx(
+            thresholded,
+            cv2.MORPH_CLOSE,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (9, 3)),
+        )
+        contours, _ = cv2.findContours(thresholded.copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        return self._score_contours(contours, image_bgr.shape[:2], "license_plate_morph")
+
+    def _score_contours(
+        self,
+        contours: List[np.ndarray],
+        image_shape: Tuple[int, int],
+        label: str,
+    ) -> List[Detection]:
+        """Score contour candidates using geometric plate heuristics.
+
+        Args:
+            contours: Contours to evaluate.
+            image_shape: Image height and width.
+            label: Label assigned to emitted heuristic detections.
+
+        Returns:
+            List[Detection]: Scored candidate detections.
+        """
+        image_height, image_width = image_shape
+        image_area = float(image_height * image_width)
         candidates: List[Tuple[float, Detection]] = []
-        image_area = float(image_bgr.shape[0] * image_bgr.shape[1])
         for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:25]:
             perimeter = cv2.arcLength(contour, True)
             approximation = cv2.approxPolyDP(contour, 0.02 * perimeter, True)
@@ -281,10 +349,16 @@ class PlateDetector:
                 continue
             if area < 1200:
                 continue
+            if y < int(image_height * 0.05) or y > int(image_height * 0.90):
+                continue
+            fill_ratio = min(1.0, float(cv2.contourArea(contour)) / float(area))
             rectangularity = min(1.0, float(area) / max(cv2.contourArea(contour), 1.0))
             aspect_score = max(0.0, 1.0 - abs(aspect_ratio - 4.0) / 4.0)
             normalized_area = float(area) / image_area
-            score = min(0.69, 0.42 + (normalized_area * 4.0) + (aspect_score * 0.18) + (rectangularity * 0.09))
+            score = min(
+                0.69,
+                0.38 + (normalized_area * 4.0) + (aspect_score * 0.16) + (fill_ratio * 0.08) + (rectangularity * 0.07),
+            )
             candidates.append(
                 (
                     score,
@@ -292,15 +366,12 @@ class PlateDetector:
                         box=(x, y, x + width, y + height),
                         confidence=score,
                         class_id=0,
-                        label="license_plate_heuristic",
+                        label=label,
                     ),
                 )
             )
-        if not candidates:
-            return []
         candidates.sort(key=lambda item: item[0], reverse=True)
-        detections = [item[1] for item in candidates]
-        return self._deduplicate_detections(detections, 0.25)[:2]
+        return [item[1] for item in candidates]
 
     def _deduplicate_detections(self, detections: List[Detection], iou_threshold: float) -> List[Detection]:
         """Suppress heavily overlapping detections with greedy NMS.

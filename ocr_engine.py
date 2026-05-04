@@ -238,16 +238,7 @@ class OCREngine:
         Returns:
             str: Cleaned Indian plate candidate, or empty string.
         """
-        best_text = ""
-        best_confidence = 0.0
-        for result in results:
-            if len(result) < 3:
-                continue
-            text = self.clean_text(str(result[1]))
-            confidence = float(result[2])
-            if confidence > best_confidence and self.is_valid_plate(text, confidence):
-                best_text = text
-                best_confidence = confidence
+        best_text, _ = self._best_candidate(results)
         return best_text
 
     def _best_confidence(self, results: List[Tuple[object, str, float]]) -> float:
@@ -259,15 +250,41 @@ class OCREngine:
         Returns:
             float: Confidence value, or 0.0 if no valid result exists.
         """
+        _, confidence = self._best_candidate(results)
+        return confidence
+
+    def _best_candidate(self, results: List[Tuple[object, str, float]]) -> Tuple[str, float]:
+        """Select the best valid OCR candidate, including joined-token variants.
+
+        Args:
+            results: EasyOCR output tuples.
+
+        Returns:
+            Tuple[str, float]: Best normalized text and confidence.
+        """
         best_confidence = 0.0
+        best_text = ""
+        texts: List[str] = []
+        confidences: List[float] = []
         for result in results:
             if len(result) < 3:
                 continue
-            text = self.clean_text(str(result[1]))
+            raw_text = str(result[1])
             confidence = float(result[2])
+            texts.append(raw_text)
+            confidences.append(confidence)
+            text = self.normalize_plate(raw_text)
             if confidence > best_confidence and self.is_valid_plate(text, confidence):
+                best_text = text
                 best_confidence = confidence
-        return best_confidence
+        if texts:
+            joined = "".join(texts)
+            joined_confidence = max(confidences) if confidences else 0.0
+            text = self.normalize_plate(joined)
+            if joined_confidence > best_confidence and self.is_valid_plate(text, joined_confidence):
+                best_text = text
+                best_confidence = joined_confidence
+        return best_text, best_confidence
 
     def clean_text(self, text: str) -> str:
         """Normalize OCR text to uppercase alphanumeric plate characters.
@@ -280,6 +297,113 @@ class OCREngine:
         """
         normalized = text.upper().replace(" ", "")
         return re.sub(r"[^A-Z0-9]", "", normalized)
+
+    def normalize_plate(self, text: str) -> str:
+        """Normalize OCR text toward known Indian registration patterns.
+
+        Args:
+            text: Raw or partially cleaned OCR text.
+
+        Returns:
+            str: Best-effort normalized plate text.
+        """
+        cleaned = self.clean_text(text)
+        if not cleaned:
+            return ""
+        normalized = self._normalize_standard_plate(cleaned)
+        if normalized:
+            return normalized
+        normalized = self._normalize_bharat_plate(cleaned)
+        if normalized:
+            return normalized
+        return cleaned
+
+    def _normalize_standard_plate(self, text: str) -> str:
+        """Normalize a standard Indian registration candidate.
+
+        Args:
+            text: Cleaned OCR text.
+
+        Returns:
+            str: Normalized standard-format plate or empty string.
+        """
+        compact = text[:10]
+        if len(compact) < 8 or len(compact) > 10:
+            return ""
+        for series_len in [2, 1]:
+            expected_length = 2 + 2 + series_len + 4
+            if len(compact) != expected_length:
+                continue
+            state = self._normalize_chars(compact[0:2], "LL")
+            district = self._normalize_chars(compact[2:4], "DD")
+            series = self._normalize_chars(compact[4:4 + series_len], "L" * series_len)
+            number = self._normalize_chars(compact[4 + series_len:4 + series_len + 4], "DDDD")
+            candidate = state + district + series + number
+            if self._is_valid_state_code(state) and re.match(r"^[A-Z]{2}[0-9]{2}[A-Z]{1,2}[0-9]{4}$", candidate):
+                return candidate
+        return ""
+
+    def _normalize_bharat_plate(self, text: str) -> str:
+        """Normalize a Bharat-series registration candidate.
+
+        Args:
+            text: Cleaned OCR text.
+
+        Returns:
+            str: Normalized BH-series plate or empty string.
+        """
+        compact = text[:10]
+        if len(compact) not in [8, 9, 10]:
+            return ""
+        if len(compact) == 8:
+            tail_lengths = [1]
+        elif len(compact) == 9:
+            tail_lengths = [1, 2]
+        else:
+            tail_lengths = [2]
+        for tail_len in tail_lengths:
+            if len(compact) != 2 + 2 + 4 + tail_len:
+                continue
+            year = self._normalize_chars(compact[0:2], "DD")
+            bh = self._normalize_chars(compact[2:4], "LL")
+            number = self._normalize_chars(compact[4:8], "DDDD")
+            suffix = self._normalize_chars(compact[8:8 + tail_len], "L" * tail_len)
+            candidate = year + bh + number + suffix
+            if bh == "BH" and re.match(r"^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$", candidate):
+                return candidate
+        return ""
+
+    def _normalize_chars(self, text: str, pattern: str) -> str:
+        """Normalize characters by expected letter/digit positions.
+
+        Args:
+            text: Input text to normalize.
+            pattern: Position pattern using `L` for letters and `D` for digits.
+
+        Returns:
+            str: Position-normalized string.
+        """
+        digit_from_letter = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8", "G": "6"}
+        letter_from_digit = {"0": "O", "1": "I", "2": "Z", "4": "A", "5": "S", "6": "G", "8": "B"}
+        output = []
+        for index, char in enumerate(text):
+            expected = pattern[index]
+            if expected == "D":
+                output.append(digit_from_letter.get(char, char))
+            else:
+                output.append(letter_from_digit.get(char, char))
+        return "".join(output)
+
+    def _is_valid_state_code(self, code: str) -> bool:
+        """Check whether a two-letter code is a known Indian state or UT code.
+
+        Args:
+            code: Two-letter state code candidate.
+
+        Returns:
+            bool: True when the code is known.
+        """
+        return code in self.config.ocr.state_codes
 
     def is_valid_plate(self, text: str, confidence: float) -> bool:
         """Validate plate text length and confidence.
@@ -295,4 +419,8 @@ class OCREngine:
             return False
         if len(text) < self.config.ocr.min_text_length:
             return False
-        return re.match(r"^[A-Z0-9]+$", text) is not None
+        if re.match(r"^[A-Z]{2}[0-9]{2}[A-Z]{1,2}[0-9]{4}$", text):
+            return self._is_valid_state_code(text[:2])
+        if re.match(r"^[0-9]{2}BH[0-9]{4}[A-Z]{1,2}$", text):
+            return True
+        return False

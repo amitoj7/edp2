@@ -52,6 +52,13 @@ class OCRConfig:
     accept_confidence: float = 0.75
     secondary_min_confidence: float = 0.55
     enable_multi_pass: bool = True
+    state_codes: List[str] = field(
+        default_factory=lambda: [
+            "AN", "AP", "AR", "AS", "BH", "BR", "CH", "CG", "DD", "DL", "DN", "GA", "GJ", "HP",
+            "HR", "JH", "JK", "KA", "KL", "LA", "LD", "MH", "ML", "MN", "MP", "MZ", "NL", "OD",
+            "PB", "PY", "RJ", "SK", "TN", "TR", "TS", "UK", "UP", "WB",
+        ]
+    )
 
 
 @dataclass

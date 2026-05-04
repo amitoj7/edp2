@@ -52,6 +52,19 @@ class OCREngineTestCase(unittest.TestCase):
         ]
         self.assertEqual(self.engine._best_text(results), "MH12AB1234")
 
+    def test_normalize_plate_repairs_common_ocr_confusions(self) -> None:
+        """Verify OCR confusion pairs are normalized into valid Indian plates."""
+        self.assertEqual(self.engine.normalize_plate("MH12A81234"), "MH12AB1234")
+        self.assertEqual(self.engine.normalize_plate("2IBH3456A"), "21BH3456A")
+
+    def test_best_candidate_can_join_split_tokens(self) -> None:
+        """Verify split OCR tokens can be joined into one valid plate."""
+        results = [
+            (None, "MH12", 0.82),
+            (None, "AB1234", 0.82),
+        ]
+        self.assertEqual(self.engine._best_text(results), "MH12AB1234")
+
     def test_should_skip_ocr_rejects_small_crops(self) -> None:
         """Verify OCR is skipped for very small candidate crops."""
         crop = np.zeros((10, 20, 3), dtype=np.uint8)
